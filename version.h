@@ -2,6 +2,6 @@
 // Единственное место с версией: читают night.rc, package.ps1 и сам Night.exe.
 #define NIGHT_VER_MAJOR 2
 #define NIGHT_VER_MINOR 2
-#define NIGHT_VER_PATCH 7
+#define NIGHT_VER_PATCH 8
 #define NIGHT_VER_BUILD 0
-#define NIGHT_VER_STR "2.2.7.0"
+#define NIGHT_VER_STR "2.2.8.0"

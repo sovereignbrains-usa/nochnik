@@ -1,0 +1,62 @@
+# Релиз собирает GitHub: тег vX.Y.Z (тот же номер, что в version.h) → сборка, --check,
+# статический анализ, установщик, подтверждение происхождения файла и релиз с setup.exe.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write       # создать релиз и выложить файл
+  id-token: write       # подпись подтверждения происхождения (Sigstore)
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025   # VS 2022, Windows SDK, Inno Setup 6, gh — уже в образе
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Тег совпадает с version.h
+        shell: pwsh
+        run: |
+          $ver = [regex]::Match((Get-Content version.h -Raw), '#define NIGHT_VER_STR "([^"]+)"').Groups[1].Value
+          $tag = $env:GITHUB_REF_NAME
+          if ("v$ver" -ne $tag -and "v$ver" -ne "$tag.0") { throw "тег $tag не совпадает с version.h ($ver)" }
+          "NIGHT_VER=$ver" >> $env:GITHUB_ENV
+
+      - name: Сборка, самопроверка, анализ
+        shell: pwsh
+        run: ./build.ps1 -Analyze
+
+      - name: Установщик
+        shell: pwsh
+        run: ./installer.ps1 -NoBuild
+
+      - name: Подтверждение происхождения
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/Night-${{ env.NIGHT_VER }}-setup.exe
+
+      - name: Релиз
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $exe = "dist/Night-$env:NIGHT_VER-setup.exe"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          # checkout приносит тег без текста; текст аннотированного тега — это заметки к релизу.
+          git fetch --force --depth=1 origin "+refs/tags/${tag}:refs/tags/${tag}"
+          $notes = (git tag -l --format='%(contents:body)' $tag) -join "`n"
+          $notes = $notes.Trim() + "`n`nSHA-256 ``Night-$env:NIGHT_VER-setup.exe``: ``$sha```n`n" +
+                   "Собрано GitHub Actions из ``$env:GITHUB_SHA``. Проверить: ``gh attestation verify Night-$env:NIGHT_VER-setup.exe -R $env:GITHUB_REPOSITORY``"
+          Set-Content notes.md $notes -Encoding utf8NoBOM
+          gh release create $tag $exe --verify-tag --title ($env:NIGHT_VER -replace '\.0$', '') --notes-file notes.md

@@ -57,6 +57,12 @@ powershell -ExecutionPolicy Bypass -File installer.ps1        # build.ps1 + dist
 
 Версия — в `version.h`, одно место для exe, ресурсов и установщика. Для установщика нужен [Inno Setup 6](https://jrsoftware.org/isdl.php); скрипт — `installer\Night.iss`.
 
+Релизы собирает GitHub (`.github\workflows\release.yml`): поднять версию в `version.h`, закоммитить и запушить аннотированный тег `vX.Y.Z` с тем же номером. Текст тега станет описанием релиза. Actions соберёт exe, прогонит `--check` и анализ, соберёт установщик и выложит его в релиз вместе с SHA-256. Установщик не подписан, поэтому SmartScreen может предупредить. Происхождение файла проверяется так:
+
+```
+gh attestation verify Night-<версия>-setup.exe -R sovereignbrains-usa/nochnik
+```
+
 ## Установка
 
 `Night-<версия>-setup.exe` ставит Ночник в `%LOCALAPPDATA%\Programs\Night` без прав администратора и без сертификатов; в мастере можно отметить автозапуск и ярлык на рабочем столе. Запущенный Ночник перед установкой и удалением закрывается сам и возвращает цвет экрана. Удаление убирает и автозапуск, даже если его включали в окне программы. Настройки в `%AppData%\Night` сохраняются.
@@ -66,3 +72,7 @@ powershell -ExecutionPolicy Bypass -File installer.ps1        # build.ps1 + dist
 ### MSIX (прежний способ)
 
 `package.ps1` собирает `dist\Night-<версия>-x64.msix`, `Night.cer` и `Install.ps1`; пакет подписан самоподписанным сертификатом `CN=Nochnik`. `Install.ps1` просит UAC один раз — доверить сертификат. Обычный установщик такой пакет удаляет: оба сразу не живут (общий ярлык запуска и автозапуск).
+
+## Лицензия
+
+Код — [MIT](LICENSE). Шрифт Onest — SIL Open Font License 1.1 (`assets\fonts\OFL.txt`); установщик кладёт обе лицензии рядом с `Night.exe`.

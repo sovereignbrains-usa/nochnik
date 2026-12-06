@@ -57,6 +57,7 @@ namespace
     constexpr UINT_PTR kTimer = 1;
     constexpr ULONGLONG kApplyGap = 50;     // ползунок не дёргает гамму чаще, мс
     constexpr ULONGLONG kGammaRetry = 2000; // повтор, если драйвер отверг рампу, мс
+    constexpr ULONGLONG kWatchGap = 2000;   // сверка рампы на экране с нашей, мс
 
     enum Hit { HitNone = -1, HitSlider = 0, HitAuto = 1, HitKey0 = 2 };
     enum class CapBtn { None, Min, Close };
@@ -107,6 +108,11 @@ namespace
         ULONGLONG lastSave = 0;
         ULONGLONG lastApply = 0;
         ULONGLONG gammaRetryAt = 0;
+        ULONGLONG watchAt = 0;   // следующая сверка рампы с тем, что мы ставили
+        int watchMiss = 0;       // подряд не удержали — значит, рампу держит кто-то другой
+        bool watchStuck = false;
+        int watchFixes = 0;
+        int wheelAcc = 0;        // тачпад шлёт колесо мелкими долями; шаг — на каждые WHEEL_DELTA
         bool heldOff = false;
         bool keyOn[3] = {};
         bool keyBusy[3] = {};
@@ -230,8 +236,7 @@ namespace
         void start()
         {
             started = true;
-            if (!packaged && cfg.autostart) SetRunKey(true);
-            if (packaged) queryAutostart();
+            syncAutostart();
             WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             SetTimer(hwnd, kTimer, 400, nullptr);
             registerKeys();
@@ -363,6 +368,7 @@ namespace
                 return;
             }
             Mark(L"show");
+            if (!packaged) syncAutostart(); // могли выключить в Диспетчере задач, пока окно было в трее
             allowShow = true;
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             else ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -529,7 +535,6 @@ namespace
                 {
                     d.hover = hit;
                     d.capHover = ch;
-                    SetCursor(LoadCursorW(nullptr, hit >= 0 ? IDC_HAND : IDC_ARROW));
                     InvalidateRect(h, nullptr, FALSE);
                 }
                 return 0;
@@ -540,13 +545,6 @@ namespace
                 d.capHover = CapBtn::None;
                 InvalidateRect(h, nullptr, FALSE);
                 return 0;
-            case WM_SETCURSOR:
-                if (LOWORD(lp) == HTCLIENT)
-                {
-                    SetCursor(LoadCursorW(nullptr, d.hover >= 0 ? IDC_HAND : IDC_ARROW));
-                    return TRUE;
-                }
-                break;
             case WM_LBUTTONDOWN:
             {
                 int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -720,6 +718,13 @@ namespace
             refreshTexts();
         }
 
+        // Пункт меню и сочетание делают одно и то же. Ползунок на нуле: «вернуть» нечего — включаем рекомендуемый.
+        void toggleWarm()
+        {
+            if (dim == 0) setDim(Look::Liked);
+            else toggleHold();
+        }
+
         int effectiveDim() const { return heldOff ? 0 : dim; }
 
         void applyNow(bool forced)
@@ -817,6 +822,25 @@ namespace
         }
 
         // ---------------------------------------------------------------- автозапуск
+
+        // Переключатель показывает то, что видит Windows: галочка установщика, «Отключить» в Диспетчере задач.
+        // Конфиг тут не источник правды — раньше по нему окно врало и само возвращало выключенный автозапуск.
+        void syncAutostart()
+        {
+            if (packaged)
+            {
+                queryAutostart();
+                return;
+            }
+            bool on = RunKeyOn();
+            if (on != autoOn || on != cfg.autostart)
+            {
+                autoOn = on;
+                cfg.autostart = on;
+                dirty = true;
+                invalidate();
+            }
+        }
 
         void queryAutostart()
         {
@@ -934,7 +958,8 @@ namespace
             nid.cbSize = sizeof nid;
             nid.hWnd = hwnd;
             nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            // NIF_SHOWTIP: с NOTIFYICON_VERSION_4 обычная подсказка иначе не показывается вовсе.
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             nid.uCallbackMessage = WM_TRAY;
             nid.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi),
                                           GetSystemMetricsForDpi(SM_CYSMICON, dpi), LR_DEFAULTCOLOR);
@@ -952,7 +977,7 @@ namespace
             nid.cbSize = sizeof nid;
             nid.hWnd = hwnd;
             nid.uID = 1;
-            nid.uFlags = NIF_TIP;
+            nid.uFlags = NIF_TIP | NIF_SHOWTIP;
             wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
             Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -975,6 +1000,7 @@ namespace
             auto item = [&](const wchar_t* name, const Bind& b) {
                 return b.empty() ? std::wstring(name) : std::wstring(name) + L"\t" + b.text();
             };
+            if (!packaged) syncAutostart();
             HMENU m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, Open, L"Открыть Ночник");
             SetMenuDefaultItem(m, Open, FALSE);
@@ -1001,10 +1027,7 @@ namespace
             case Lighter: nudge(-5); break;
             case Darker: nudge(5); break;
             case Liked: setDim(Look::Liked); break;
-            case Warm:
-                if (dim == 0) setDim(Look::Liked); // ползунок на нуле: просто включить не из чего
-                else toggleHold();
-                break;
+            case Warm: toggleWarm(); break;
             case Auto: setAutostart(!autoOn); break;
             case Exit: exitClean(); break;
             }
@@ -1223,17 +1246,15 @@ namespace
             return g;
         }
 
-        static bool InCap(const G::RectF& r, float x, float y)
-        {
-            return x >= r.X && y >= r.Y && x < r.X + r.Width && y < r.Y + r.Height;
-        }
-
+        // Ловим по всей высоте шапки, а не только по нарисованной капсуле: в самый верх экрана попасть проще.
         CapBtn capAt(const CapGeom& g, int px, int py) const
         {
             if (g.capPx <= 0) return CapBtn::None;
             float x = px / (float)scale, y = py / (float)scale;
-            if (InCap(g.close, x, y)) return CapBtn::Close;
-            if (g.hasMin && InCap(g.min, x, y)) return CapBtn::Min;
+            if (y < 0.f || y >= g.cap) return CapBtn::None;
+            auto inX = [&](const G::RectF& r) { return x >= r.X && x < r.X + r.Width; };
+            if (inX(g.close)) return CapBtn::Close;
+            if (g.hasMin && inX(g.min)) return CapBtn::Min;
             return CapBtn::None;
         }
 
@@ -1441,6 +1462,12 @@ namespace
             inTick = true;
             saveIfDirty();
             bool f = force.exchange(0) != 0;
+            if (f)
+            {
+                watchStuck = false;
+                watchMiss = 0;
+            }
+            else f = gammaLost();
             applyNow(f);
             refreshTexts();
             bool na = noteActive();
@@ -1450,6 +1477,32 @@ namespace
                 invalidate();
             }
             inTick = false;
+        }
+
+        // Рампу молча сбрасывают: игра, другая программа цвета, драйвер после сна или смены режима.
+        // Сверяем раз в kWatchGap. Не удержали несколько раз подряд — рампу держит кто-то другой, не воюем с ним
+        // до следующей смены экрана.
+        bool gammaLost()
+        {
+            ULONGLONG now = GetTickCount64();
+            if (watchStuck || !appliedOk || shownDim <= 0 || shownDim != effectiveDim() || now < watchAt) return false;
+            watchAt = now + kWatchGap;
+            double strength, veil;
+            Look::Split(shownDim, strength, veil);
+            if (Gamma::Matches(strength))
+            {
+                watchMiss = 0;
+                return false;
+            }
+            if (++watchMiss > 3)
+            {
+                watchStuck = true;
+                Mark(L"gamma: рампу держит другая программа, сторож ждёт смены экрана");
+                return false;
+            }
+            ++watchFixes;
+            if (watchFixes <= 3 || watchFixes % 100 == 0) Mark(L"gamma: рампу сбросили, вернул (" + std::to_wstring(watchFixes) + L")");
+            return true;
         }
 
         // ---------------------------------------------------------------- оконная процедура
@@ -1510,7 +1563,7 @@ namespace
                 int id = (int)wp - 1;
                 if (id == 0) nudge(-5);
                 else if (id == 1) nudge(5);
-                else if (id == 2) toggleHold();
+                else if (id == 2) toggleWarm();
                 return 0;
             }
             case WM_TIMER:
@@ -1632,22 +1685,16 @@ namespace
                 return HTCAPTION;
             }
             case WM_MOUSEWHEEL:
-                nudge(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1);
+            {
+                // Щелчок колеса — один шаг. Тачпад шлёт доли щелчка: копим, иначе каждая доля была целым шагом.
+                int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                if ((wheelAcc > 0 && delta < 0) || (wheelAcc < 0 && delta > 0)) wheelAcc = 0; // сменили направление
+                wheelAcc += delta;
+                int steps = wheelAcc / WHEEL_DELTA;
+                wheelAcc -= steps * WHEEL_DELTA;
+                if (steps) nudge(steps);
                 return 0;
-            case WM_SETCURSOR:
-                if (LOWORD(lp) == HTCLIENT)
-                {
-                    POINT pt;
-                    GetCursorPos(&pt);
-                    ScreenToClient(h, &pt);
-                    CapGeom cg = chrome(h, layout::kHeight, true);
-                    if (capAt(cg, pt.x, pt.y) == CapBtn::None && hitTest(pt.x, pt.y - cg.capPx) != HitNone)
-                    {
-                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                        return TRUE;
-                    }
-                }
-                break;
+            }
             case WM_LBUTTONDOWN:
             {
                 int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -1774,7 +1821,7 @@ namespace
     // Тёмное контекстное меню трея. Недокументированные ординалы uxtheme (135/136), без них меню просто светлое.
     void DarkMenus()
     {
-        HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+        HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); // только из System32
         if (!ux) return;
         using SetMode = int(WINAPI*)(int);
         using Flush = void(WINAPI*)();

@@ -1,5 +1,6 @@
 #include "display.h"
 
+#include <cstdlib>
 #include <mutex>
 #include <utility>
 
@@ -61,6 +62,28 @@ namespace night
                 return TRUE;
             }
 
+            struct Probe
+            {
+                const unsigned short* ramp;
+                bool same = true;
+            };
+
+            BOOL CALLBACK ProbeProc(HMONITOR mon, HDC, LPRECT, LPARAM data)
+            {
+                auto* st = reinterpret_cast<Probe*>(data);
+                MONITORINFOEXW mi{};
+                mi.cbSize = sizeof mi;
+                if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+                HDC dc = CreateDCW(mi.szDevice, nullptr, nullptr, nullptr);
+                if (!dc) return TRUE;
+                unsigned short now[768];
+                if (GetDeviceGammaRamp(dc, now))
+                    for (int i = 0; i < 768 && st->same; i++)
+                        if (std::abs((int)now[i] - (int)st->ramp[i]) > 512) st->same = false; // 2 ступени 8 бит на округление драйвера
+                DeleteDC(dc);
+                return st->same ? TRUE : FALSE;
+            }
+
             bool ApplyRamp(double strength)
             {
                 unsigned short ramp[768];
@@ -99,6 +122,16 @@ namespace night
 
         void Identity() { Apply(0); }
 
+        bool Matches(double strength)
+        {
+            std::lock_guard<std::mutex> lock(gate);
+            unsigned short ramp[768];
+            Ramp(strength, ramp);
+            Probe st{ramp};
+            EnumDisplayMonitors(nullptr, nullptr, ProbeProc, reinterpret_cast<LPARAM>(&st));
+            return st.same;
+        }
+
         void IdentityUnlocked() { ApplyRamp(0); }
     }
 
@@ -120,6 +153,9 @@ namespace night
                                    kVeilClass, L"", WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr,
                                    nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!hwnd) return;
+            // Тёплый цвет снимки экрана не видят (гамма — на выходе видеокарты), пусть и затемнение не попадает
+            // в скриншоты и демонстрацию экрана. Windows до 10 2004 флаг не принимает — там плёнка снимается, как раньше.
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
         SetLayeredWindowAttributes(hwnd, 0, (BYTE)std::lround(opacity * 255.0), LWA_ALPHA);
         SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);

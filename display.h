@@ -31,6 +31,8 @@ namespace night
         // true — гамма принята на всех экранах.
         bool Apply(double strength);
         void Identity();
+        // true — на экранах стоит наша рампа (или прочитать нельзя). false — её кто-то подменил.
+        bool Matches(double strength);
         // То же без блокировки: из обработчика падения, где замок мог остаться захваченным.
         void IdentityUnlocked();
     }

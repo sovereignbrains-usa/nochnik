@@ -140,4 +140,5 @@ namespace night
 
     // Автозапуск вне пакета: значение Night в HKCU\...\Run.
     void SetRunKey(bool on);
+    bool RunKeyOn();
 }

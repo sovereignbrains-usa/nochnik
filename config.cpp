@@ -72,19 +72,41 @@ namespace night
         return save(filePath());
     }
 
+    namespace
+    {
+        const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        // Сюда Диспетчер задач и «Параметры → Автозагрузка» пишут «выключено», не трогая само значение в Run.
+        const wchar_t kApprovedKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+        const wchar_t kRunValue[] = L"Night";
+    }
+
+    // Автозапуск глазами Windows: значение в Run есть и не выключено в Диспетчере задач (нечётный первый байт).
+    bool RunKeyOn()
+    {
+        if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr,
+                         nullptr, nullptr) != ERROR_SUCCESS)
+            return false;
+        BYTE flag[12] = {};
+        DWORD size = sizeof flag;
+        LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, kApprovedKey, kRunValue, RRF_RT_REG_BINARY, nullptr, flag, &size);
+        return !(st == ERROR_SUCCESS && size >= 1 && (flag[0] & 1));
+    }
+
     // Автозапуск вне пакета (обычный установщик): значение в HKCU\...\Run. В пакете — StartupTask, см. startup.cpp.
     void SetRunKey(bool on)
     {
         HKEY key;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0,
-                            KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
-            return;
-        if (on)
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS)
         {
-            std::wstring cmd = L"\"" + ExePath() + L"\" --background";
-            RegSetValueExW(key, L"Night", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+            if (on)
+            {
+                std::wstring cmd = L"\"" + ExePath() + L"\" --background";
+                RegSetValueExW(key, kRunValue, 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+            }
+            else RegDeleteValueW(key, kRunValue);
+            RegCloseKey(key);
         }
-        else RegDeleteValueW(key, L"Night");
-        RegCloseKey(key);
+        // Пометку «выключено» снимаем в обе стороны: включили в окне — значит включено, выключили — значения нет вовсе.
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovedKey, kRunValue);
     }
 }

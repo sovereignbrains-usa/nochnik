@@ -62,27 +62,31 @@ Filename: "{app}\Night.exe"; Description: "Запустить Ночник"; Fla
 const
   WM_APP_QUIT = $8004; // WM_APP + 4: выйти (см. night.cpp)
 
-function FindWindowW(lpClassName, lpWindowName: String): LongInt;
-  external 'FindWindowW@user32.dll stdcall';
-function PostMessageW(hWnd: LongInt; Msg: Cardinal; wParam, lParam: LongInt): Boolean;
-  external 'PostMessageW@user32.dll stdcall';
-
 // Просим запущенный Ночник выйти сам (он вернёт цвет экрана), и только потом снимаем силой.
+// Окно ищем только по классу: FindWindowW с пустым заголовком ищет окно с пустым заголовком и Ночник не находил.
 procedure QuitNight;
 var
-  Wnd, Tries, Code: Integer;
+  Wnd: HWND;
+  Tries, Code: Integer;
+  Exe: String;
 begin
   Tries := 0;
-  Wnd := FindWindowW('NightMainWindow', '');
+  Wnd := FindWindowByClassName('NightMainWindow');
   while (Wnd <> 0) and (Tries < 25) do
   begin
-    PostMessageW(Wnd, WM_APP_QUIT, 0, 0);
+    PostMessage(Wnd, WM_APP_QUIT, 0, 0);
     Sleep(200);
     Tries := Tries + 1;
-    Wnd := FindWindowW('NightMainWindow', '');
+    Wnd := FindWindowByClassName('NightMainWindow');
   end;
   if Wnd <> 0 then
+  begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Night.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    // Снятый силой не успел вернуть цвет: --reset без окна ставит обычную гамму.
+    Exe := ExpandConstant('{app}\Night.exe');
+    if FileExists(Exe) then
+      Exec(Exe, '--reset', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
 end;
 
 // Если раньше ставили MSIX-версию, она заняла бы тот же ярлык запуска и автозапуск: убираем её.
@@ -106,4 +110,10 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
     QuitNight;
+  // Автозапуск, включённый в окне программы, установщик не записывал и сам бы не убрал.
+  if CurUninstallStep = usPostUninstall then
+  begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Night');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'Night');
+  end;
 end;
